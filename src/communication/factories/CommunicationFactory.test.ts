@@ -6,7 +6,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { CommunicationFactory, ConnectionType } from "../factories/CommunicationFactory";
 import { CableProvider } from "../providers/CableProvider";
-import { BleProvider } from "../providers/BleProvider";
 import { WifiProvider } from "../providers/WifiProvider";
 import { ClassicBluetoothProvider } from "../providers/ClassicBluetoothProvider";
 
@@ -27,22 +26,6 @@ describe("CommunicationFactory", () => {
       );
       expect(provider).toBeInstanceOf(WifiProvider);
       expect(provider.getConnectionType()).toBe("WIFI");
-    });
-
-    it("deve criar um BleProvider para ConnectionType.BLUETOOTH_LE com device", () => {
-      const mockDevice = { deviceId: "test-device" };
-      const provider = CommunicationFactory.createProvider(
-        ConnectionType.BLUETOOTH_LE,
-        { device: mockDevice }
-      );
-      expect(provider).toBeInstanceOf(BleProvider);
-      expect(provider.getConnectionType()).toBe("BLUETOOTH_LE");
-    });
-
-    it("deve lançar erro se device BLE não for fornecido", () => {
-      expect(() => {
-        CommunicationFactory.createProvider(ConnectionType.BLUETOOTH_LE);
-      }).toThrow("Dispositivo BLE não fornecido na configuração");
     });
 
     it("deve criar um ClassicBluetoothProvider com address", () => {
@@ -150,31 +133,9 @@ describe("WifiProvider", () => {
   });
 });
 
-describe("BleProvider", () => {
-  let provider: BleProvider;
-  const mockDevice = { deviceId: "test-device" };
-
-  beforeEach(() => {
-    provider = new BleProvider(mockDevice as any);
-  });
-
-  afterEach(async () => {
-    if (provider.isConnected()) {
-      await provider.disconnect();
-    }
-  });
-
-  it("deve ter estado desconectado inicialmente", () => {
-    expect(provider.isConnected()).toBe(false);
-  });
-
-  it("deve retornar tipo de conexão correto", () => {
-    expect(provider.getConnectionType()).toBe("BLUETOOTH_LE");
-  });
-});
-
 describe("ClassicBluetoothProvider", () => {
   let provider: ClassicBluetoothProvider;
+  const originalWindow = (globalThis as any).window;
 
   beforeEach(() => {
     provider = new ClassicBluetoothProvider("AA:BB:CC:DD:EE:FF");
@@ -184,6 +145,11 @@ describe("ClassicBluetoothProvider", () => {
     if (provider.isConnected()) {
       await provider.disconnect();
     }
+    if (originalWindow === undefined) {
+      delete (globalThis as any).window;
+    } else {
+      (globalThis as any).window = originalWindow;
+    }
   });
 
   it("deve ter estado desconectado inicialmente", () => {
@@ -192,6 +158,47 @@ describe("ClassicBluetoothProvider", () => {
 
   it("deve retornar tipo de conexão correto", () => {
     expect(provider.getConnectionType()).toBe("BLUETOOTH_CLASSIC");
+  });
+
+  it("deve conectar, enviar comando com \\r\\n, receber dados e desconectar via bluetoothSerial", async () => {
+    let dataListener: ((data: string) => void) | null = null;
+    const mockBluetoothSerial = {
+      connect: vi.fn((_addr: string, ok: () => void) => ok()),
+      disconnect: vi.fn((ok: () => void) => ok()),
+      write: vi.fn((_data: string, ok: () => void) => ok()),
+      subscribe: vi.fn((_delim: string, onData: (d: string) => void) => {
+        dataListener = onData;
+      }),
+      unsubscribe: vi.fn((ok: () => void) => ok()),
+    };
+
+    (globalThis as any).window = { bluetoothSerial: mockBluetoothSerial };
+
+    const onDataSpy = vi.fn();
+    provider.onData(onDataSpy);
+
+    await provider.connect();
+    expect(provider.isConnected()).toBe(true);
+    expect(mockBluetoothSerial.connect).toHaveBeenCalledWith(
+      "AA:BB:CC:DD:EE:FF",
+      expect.any(Function),
+      expect.any(Function)
+    );
+
+    await provider.sendCommand("bitdoglab.set_rgb(255, 0, 0)\n");
+    expect(mockBluetoothSerial.write).toHaveBeenCalledWith(
+      "bitdoglab.set_rgb(255, 0, 0)\r\n",
+      expect.any(Function),
+      expect.any(Function)
+    );
+
+    dataListener?.("OK\r\n");
+    expect(onDataSpy).toHaveBeenCalledWith("OK");
+
+    await provider.disconnect();
+    expect(provider.isConnected()).toBe(false);
+    expect(mockBluetoothSerial.unsubscribe).toHaveBeenCalled();
+    expect(mockBluetoothSerial.disconnect).toHaveBeenCalled();
   });
 });
 
@@ -204,6 +211,13 @@ describe("IConnectionProvider Interface Compliance", () => {
     {
       name: "CableProvider",
       provider: CommunicationFactory.createProvider(ConnectionType.CABLE),
+    },
+    {
+      name: "ClassicBluetoothProvider",
+      provider: CommunicationFactory.createProvider(
+        ConnectionType.BLUETOOTH_CLASSIC,
+        { address: "AA:BB:CC:DD:EE:FF" }
+      ),
     },
     {
       name: "WifiProvider",

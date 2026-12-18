@@ -1,12 +1,65 @@
-import type { IConnectionProvider } from "../interfaces/IConnectionProvider";
+import type { IConnectionProvider } from '../interfaces/IConnectionProvider';
+
+export interface ClassicBluetoothDevice {
+  id: string;
+  name: string;
+  address: string;
+  class?: number;
+}
+
+export interface BluetoothSerialPlugin {
+  connect(
+    macAddress: string,
+    success: () => void,
+    failure: (error: unknown) => void,
+  ): void;
+  connectInsecure?(
+    macAddress: string,
+    success: () => void,
+    failure: (error: unknown) => void,
+  ): void;
+  disconnect(success: () => void, failure: (error: unknown) => void): void;
+  list(
+    success: (devices: ClassicBluetoothDevice[]) => void,
+    failure: (error: unknown) => void,
+  ): void;
+  discoverUnpaired?(
+    success: (devices: ClassicBluetoothDevice[]) => void,
+    failure: (error: unknown) => void,
+  ): void;
+  isEnabled(success: () => void, failure: () => void): void;
+  enable(success: () => void, failure: () => void): void;
+  write(
+    data: string | ArrayBuffer | Uint8Array,
+    success: () => void,
+    failure: (error: unknown) => void,
+  ): void;
+  subscribe(
+    delimiter: string,
+    success: (data: string) => void,
+    failure: (error: unknown) => void,
+  ): void;
+  unsubscribe(success: () => void, failure: (error: unknown) => void): void;
+}
+
+export function getBluetoothSerial(): BluetoothSerialPlugin | undefined {
+  return (window as unknown as { bluetoothSerial?: BluetoothSerialPlugin })
+    .bluetoothSerial;
+}
+
+function toError(error: unknown, fallback: string): Error {
+  if (error instanceof Error) return error;
+  if (typeof error === 'string' && error.trim()) return new Error(error);
+  return new Error(fallback);
+}
 
 /**
- * Provider para conexão via Bluetooth Clássico
+ * Provider para conexão via Bluetooth Clássico (HC-05 / SPP)
+ * Utiliza o plugin cordova-plugin-bluetooth-serial (window.bluetoothSerial).
  */
 export class ClassicBluetoothProvider implements IConnectionProvider {
   private deviceAddress: string;
-  private socket: any;
-  private isConnectedFlag: boolean = false;
+  private isConnectedFlag = false;
   private onDataCallback: ((data: string) => void) | null = null;
   private onErrorCallback: ((error: Error) => void) | null = null;
 
@@ -15,51 +68,77 @@ export class ClassicBluetoothProvider implements IConnectionProvider {
   }
 
   async connect(): Promise<void> {
+    const bluetoothSerial = getBluetoothSerial();
+    if (!bluetoothSerial) {
+      const err = new Error(
+        'Bluetooth Clássico disponível apenas no aplicativo mobile (Android)',
+      );
+      this.onErrorCallback?.(err);
+      throw err;
+    }
+
     try {
-      // Implementar conexão com Bluetooth Clássico
-      // Este é um exemplo de estrutura - a implementação real depende da API disponível
-
-      const { bluetooth } = navigator as any;
-      if (!bluetooth) {
-        throw new Error("Bluetooth Clássico não suportado neste navegador");
-      }
-
-      // Conectar ao dispositivo
-      this.socket = await this.createSocket(this.deviceAddress);
+      await this.connectWithFallback(bluetoothSerial, this.deviceAddress);
       this.isConnectedFlag = true;
-
-      // Inicia leitura de dados
-      this.startReading();
+      this.startReading(bluetoothSerial);
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
+      const err = toError(error, 'Falha ao conectar via Bluetooth Clássico');
+      this.isConnectedFlag = false;
       this.onErrorCallback?.(err);
       throw err;
     }
   }
 
   async disconnect(): Promise<void> {
-    try {
-      if (this.socket) {
-        this.socket.close();
-      }
+    const bluetoothSerial = getBluetoothSerial();
+    if (!bluetoothSerial || !this.isConnectedFlag) {
       this.isConnectedFlag = false;
+      return;
+    }
+
+    try {
+      await new Promise<void>((resolve) => {
+        bluetoothSerial.unsubscribe(
+          () => resolve(),
+          () => resolve(),
+        );
+      });
+
+      await new Promise<void>((resolve, reject) => {
+        bluetoothSerial.disconnect(
+          () => resolve(),
+          (error) => reject(toError(error, 'Falha ao desconectar Bluetooth')),
+        );
+      });
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
+      const err = toError(error, 'Falha ao desconectar Bluetooth');
       this.onErrorCallback?.(err);
       throw err;
+    } finally {
+      this.isConnectedFlag = false;
     }
   }
 
   async sendCommand(command: string): Promise<void> {
-    try {
-      if (!this.socket || !this.isConnectedFlag) {
-        throw new Error("Não conectado ao dispositivo Bluetooth");
-      }
+    const bluetoothSerial = getBluetoothSerial();
+    if (!bluetoothSerial || !this.isConnectedFlag) {
+      const err = new Error('Não conectado ao dispositivo Bluetooth');
+      this.onErrorCallback?.(err);
+      throw err;
+    }
 
-      const encoder = new TextEncoder();
-      this.socket.send(encoder.encode(command + "\r\n"));
+    try {
+      const payload = `${command.replace(/[\r\n]+$/, '')}\r\n`;
+      await new Promise<void>((resolve, reject) => {
+        bluetoothSerial.write(
+          payload,
+          () => resolve(),
+          (error) =>
+            reject(toError(error, 'Falha ao enviar comando via Bluetooth')),
+        );
+      });
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
+      const err = toError(error, 'Falha ao enviar comando via Bluetooth');
       this.onErrorCallback?.(err);
       throw err;
     }
@@ -70,7 +149,7 @@ export class ClassicBluetoothProvider implements IConnectionProvider {
   }
 
   getConnectionType(): string {
-    return "BLUETOOTH_CLASSIC";
+    return 'BLUETOOTH_CLASSIC';
   }
 
   onData(callback: (data: string) => void): void {
@@ -81,30 +160,50 @@ export class ClassicBluetoothProvider implements IConnectionProvider {
     this.onErrorCallback = callback;
   }
 
-  private async createSocket(_address: string): Promise<any> {
-    // Implementação específica da API de Bluetooth Clássico
-    // Este é um placeholder para a estrutura
-    return Promise.resolve({
-      send: () => {},
-      close: () => {},
+  private connectWithFallback(
+    bluetoothSerial: BluetoothSerialPlugin,
+    address: string,
+  ): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      bluetoothSerial.connect(
+        address,
+        () => resolve(),
+        (connectError) => {
+          if (!bluetoothSerial.connectInsecure) {
+            reject(toError(connectError, 'Falha ao conectar ao HC-05'));
+            return;
+          }
+
+          bluetoothSerial.connectInsecure(
+            address,
+            () => resolve(),
+            (insecureError) =>
+              reject(
+                toError(
+                  insecureError ?? connectError,
+                  'Falha ao conectar ao HC-05',
+                ),
+              ),
+          );
+        },
+      );
     });
   }
 
-  private async startReading(): Promise<void> {
-    try {
-      // Lógica para leitura contínua de dados
-      while (this.isConnectedFlag) {
-        // Implementar lógica de leitura quando houver socket real
-        if (this.onDataCallback) {
-          // callback placeholder
+  private startReading(bluetoothSerial: BluetoothSerialPlugin): void {
+    bluetoothSerial.subscribe(
+      '\n',
+      (data: string) => {
+        this.onDataCallback?.(data.trim());
+      },
+      (error) => {
+        if (this.isConnectedFlag) {
+          this.isConnectedFlag = false;
+          this.onErrorCallback?.(
+            toError(error, 'Conexão Bluetooth perdida'),
+          );
         }
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    } catch (error) {
-      if (this.isConnectedFlag) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.onErrorCallback?.(err);
-      }
-    }
+      },
+    );
   }
 }

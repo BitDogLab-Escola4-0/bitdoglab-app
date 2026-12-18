@@ -4,7 +4,6 @@
  */
 
 import { CommunicationFactory, ConnectionType } from "./factories/CommunicationFactory";
-import type { BleDevice } from "@capacitor-community/bluetooth-le";
 
 /**
  * Exemplo 1: Conexão via Cabo
@@ -38,42 +37,7 @@ export async function exemploConexaoCabo() {
 }
 
 /**
- * Exemplo 2: Conexão via Bluetooth Low Energy
- */
-export async function exemploConexaoBLE(device: BleDevice) {
-  try {
-    const provider = CommunicationFactory.createProvider(
-      ConnectionType.BLUETOOTH_LE,
-      { device }
-    );
-
-    provider.onData((data) => {
-      console.log("Dados recebidos (BLE):", data);
-    });
-
-    provider.onError((error) => {
-      console.error("Erro na conexão (BLE):", error);
-    });
-
-    await provider.connect();
-    console.log("Conectado via BLE:", provider.getConnectionType());
-
-    // Enviar comando
-    await provider.sendCommand("LED.on()");
-
-    // Verificar status
-    if (provider.isConnected()) {
-      console.log("Ainda conectado!");
-    }
-
-    await provider.disconnect();
-  } catch (error) {
-    console.error("Erro:", error);
-  }
-}
-
-/**
- * Exemplo 3: Conexão via Bluetooth Clássico
+ * Exemplo 2: Conexão via Bluetooth Clássico
  */
 export async function exemploConexaoBluetoothClassico(address: string) {
   try {
@@ -173,7 +137,6 @@ export async function exemploConexaoDinamica(
 export async function exemploMultiplasConexoes() {
   const providers = [
     CommunicationFactory.createProvider(ConnectionType.CABLE),
-    // BLE - precisaria do device aqui
     CommunicationFactory.createProvider(ConnectionType.WIFI, {
       ip: "192.168.1.100",
     }),
@@ -212,8 +175,8 @@ export async function exemploComTratamentoDeErros() {
   let provider = null;
 
   try {
-    provider = CommunicationFactory.createProvider(ConnectionType.BLUETOOTH_LE, {
-      device: null, // Esto causará um erro de validação
+    provider = CommunicationFactory.createProvider(ConnectionType.BLUETOOTH_CLASSIC, {
+      address: "", // Isso causará um erro de validação
     });
   } catch (error) {
     console.error("Erro na criação do provider:", error);

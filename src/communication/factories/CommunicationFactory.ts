@@ -1,9 +1,7 @@
 import type { IConnectionProvider } from "../interfaces/IConnectionProvider";
 import { CableProvider } from "../providers/CableProvider";
-import { BleProvider } from "../providers/BleProvider";
 import { ClassicBluetoothProvider } from "../providers/ClassicBluetoothProvider";
 import { WifiProvider } from "../providers/WifiProvider";
-import type { BleDevice } from "@capacitor-community/bluetooth-le";
 
 /**
  * Enum para tipos de conexão suportados
@@ -11,7 +9,6 @@ import type { BleDevice } from "@capacitor-community/bluetooth-le";
 export enum ConnectionType {
   CABLE = "cable",
   BLUETOOTH_CLASSIC = "bluetooth_classic",
-  BLUETOOTH_LE = "bluetooth_le",
   WIFI = "wifi",
 }
 
@@ -33,10 +30,10 @@ export class CommunicationFactory {
    * const cableProvider = CommunicationFactory.createProvider(ConnectionType.CABLE);
    *
    * @example
-   * // Criar provider para BLE
-   * const bleProvider = CommunicationFactory.createProvider(
-   *   ConnectionType.BLUETOOTH_LE,
-   *   { device: bleDevice }
+   * // Criar provider para Bluetooth Clássico (HC-05)
+   * const btProvider = CommunicationFactory.createProvider(
+   *   ConnectionType.BLUETOOTH_CLASSIC,
+   *   { address: "AA:BB:CC:DD:EE:FF" }
    * );
    *
    * @example
@@ -53,12 +50,6 @@ export class CommunicationFactory {
     switch (connectionType) {
       case ConnectionType.CABLE:
         return new CableProvider();
-
-      case ConnectionType.BLUETOOTH_LE:
-        if (!config?.device) {
-          throw new Error("Dispositivo BLE não fornecido na configuração");
-        }
-        return new BleProvider(config.device as BleDevice);
 
       case ConnectionType.BLUETOOTH_CLASSIC:
         if (!config?.address) {
@@ -84,7 +75,7 @@ export class CommunicationFactory {
    * Cria um provider baseado em um identificador de string
    * Útil quando o tipo vem de configurações ou banco de dados
    *
-   * @param connectionTypeString String identificador do tipo ("cable", "bluetooth_le", etc)
+   * @param connectionTypeString String identificador do tipo ("cable", "bluetooth_classic", "wifi")
    * @param config Configurações específicas do provedor
    * @returns Uma instância de IConnectionProvider
    */

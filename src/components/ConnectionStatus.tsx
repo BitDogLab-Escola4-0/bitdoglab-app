@@ -12,8 +12,6 @@ export const ConnectionStatus = () => {
     }
     if (connectionType === ConnectionType.BLUETOOTH_CLASSIC) {
       return "Conectado via Bluetooth Clássico";
-    } else if (connectionType === ConnectionType.BLUETOOTH_LE) {
-      return "Conectado via Bluetooth LE";
     } else if (connectionType === ConnectionType.WIFI) {
       return "Conectado via WiFi";
     } else {

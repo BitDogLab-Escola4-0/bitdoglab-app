@@ -4,7 +4,11 @@ import {
   ConnectionType,
 } from "../communication/factories/CommunicationFactory";
 import type { IConnectionProvider } from "../communication/interfaces/IConnectionProvider";
-import { BleClient, type BleDevice } from "@capacitor-community/bluetooth-le";
+import {
+  type ClassicBluetoothDevice,
+  getBluetoothSerial,
+} from "../communication/providers/ClassicBluetoothProvider";
+import { BleClient } from "@capacitor-community/bluetooth-le";
 
 // Re-exporta ConnectionType da factory como fonte única da verdade
 export { ConnectionType } from "../communication/factories/CommunicationFactory";
@@ -16,13 +20,12 @@ interface ConnectionContextType {
   isConnected: boolean;
   connectionType: ConnectionType | null;
 
-  // Dispositivos BLE descobertos durante o scan
-  availableBleDevices: BleDevice[];
+  // Dispositivos descobertos durante o scan
+  availableClassicDevices: ClassicBluetoothDevice[];
 
   // Métodos de conexão
   connectCable: () => Promise<void>;
   connectBluetoothClassic: (address: string) => Promise<void>;
-  connectBluetoothLE: (device: BleDevice) => Promise<void>;
   connectWifi: (ip?: string, port?: number) => Promise<void>;
   disconnect: () => Promise<void>;
 
@@ -30,7 +33,7 @@ interface ConnectionContextType {
   sendCommand: (command: string) => Promise<void>;
 
   // Escaneamento
-  scanBleDevices: () => Promise<void>;
+  scanClassicDevices: () => Promise<void>;
 }
 
 const ConnectionContext = createContext<ConnectionContextType | undefined>(undefined);
@@ -39,7 +42,9 @@ export const ConnectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [isConnected, setIsConnected] = useState(false);
   const [connectionType, setConnectionType] = useState<ConnectionType | null>(null);
   const [provider, setProvider] = useState<IConnectionProvider | null>(null);
-  const [availableBleDevices, setAvailableBleDevices] = useState<BleDevice[]>([]);
+  const [availableClassicDevices, setAvailableClassicDevices] = useState<
+    ClassicBluetoothDevice[]
+  >([]);
 
   // ==================== Utilitários internos ====================
 
@@ -127,33 +132,6 @@ export const ConnectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   );
 
   /**
-   * Conecta via Bluetooth LE.
-   * @param device Dispositivo BLE obtido via scanBleDevices()
-   */
-  const connectBluetoothLE = useCallback(
-    async (device: BleDevice) => {
-      await disconnectCurrent();
-      try {
-        const newProvider = CommunicationFactory.createProvider(
-          ConnectionType.BLUETOOTH_LE,
-          { device }
-        );
-        newProvider.onData(handleData);
-        newProvider.onError(handleError);
-        await newProvider.connect();
-        setProvider(newProvider);
-        setConnectionType(ConnectionType.BLUETOOTH_LE);
-        setIsConnected(true);
-        console.log("✅ Conectado via Bluetooth LE");
-      } catch (err) {
-        resetConnection();
-        throw err;
-      }
-    },
-    [disconnectCurrent, handleData, handleError, resetConnection]
-  );
-
-  /**
    * Conecta via WiFi (WebSocket).
    */
   const connectWifi = useCallback(
@@ -211,34 +189,79 @@ export const ConnectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   // ==================== Escaneamento ====================
 
-  /**
-   * Escaneia dispositivos BLE com prefixo "BitDogLab" por 5 segundos.
-   * Popula availableBleDevices com os dispositivos encontrados.
-   */
-  const scanBleDevices = useCallback(async () => {
-    try {
-      setAvailableBleDevices([]);
-      await BleClient.initialize({ androidNeverForLocation: true });
+  const scanClassicDevices = useCallback(async () => {
+    const bluetoothSerial = getBluetoothSerial();
+    if (!bluetoothSerial) {
+      throw new Error(
+        "Bluetooth Clássico disponível apenas no aplicativo mobile (Android)"
+      );
+    }
 
-      await BleClient.requestLEScan({ namePrefix: "BitDogLab" }, (result) => {
-        setAvailableBleDevices((prev) => {
-          const exists = prev.some((d) => d.deviceId === result.device.deviceId);
-          return exists ? prev : [...prev, result.device];
-        });
+    // Garante permissões de Bluetooth em tempo de execução no Android 12+
+    await BleClient.initialize({ androidNeverForLocation: true }).catch(() => {});
+
+    // Garante que o adaptador Bluetooth está ligado
+    const isEnabled = await new Promise<boolean>((resolve) => {
+      bluetoothSerial.isEnabled(
+        () => resolve(true),
+        () => resolve(false)
+      );
+    });
+
+    if (!isEnabled) {
+      await new Promise<void>((resolve, reject) => {
+        bluetoothSerial.enable(
+          () => resolve(),
+          () => reject(new Error("Ative o Bluetooth do dispositivo para buscar"))
+        );
       });
+    }
 
-      setTimeout(async () => {
-        try {
-          await BleClient.stopLEScan();
-        } catch (err) {
-          console.warn("Erro ao parar scan BLE:", err);
+    const pairedDevices = await new Promise<ClassicBluetoothDevice[]>(
+      (resolve, reject) => {
+        bluetoothSerial.list(
+          (devices) => resolve(devices ?? []),
+          (err) =>
+            reject(
+              new Error(
+                typeof err === "string"
+                  ? err
+                  : "Falha ao listar dispositivos Bluetooth pareados"
+              )
+            )
+        );
+      }
+    );
+
+    setAvailableClassicDevices(pairedDevices);
+
+    if (bluetoothSerial.discoverUnpaired) {
+      try {
+        const unpairedDevices = await new Promise<ClassicBluetoothDevice[]>(
+          (resolve) => {
+            bluetoothSerial.discoverUnpaired?.(
+              (devices) => resolve(devices ?? []),
+              () => resolve([])
+            );
+          }
+        );
+
+        if (unpairedDevices.length > 0) {
+          setAvailableClassicDevices((prev) => {
+            const seen = new Set(prev.map((d) => d.address));
+            const merged = [...prev];
+            for (const device of unpairedDevices) {
+              if (device.address && !seen.has(device.address)) {
+                seen.add(device.address);
+                merged.push(device);
+              }
+            }
+            return merged;
+          });
         }
-      }, 5000);
-
-      console.log("🔍 Scan BLE iniciado (5s)");
-    } catch (err) {
-      console.error("Erro ao escanear BLE:", err);
-      throw new Error("Falha ao buscar dispositivos BLE");
+      } catch {
+        // Ignora falha na descoberta de não pareados; pareados já foram listados
+      }
     }
   }, []);
 
@@ -257,14 +280,13 @@ export const ConnectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       value={{
         isConnected,
         connectionType,
-        availableBleDevices,
+        availableClassicDevices,
         connectCable,
         connectBluetoothClassic,
-        connectBluetoothLE,
         connectWifi,
         disconnect,
         sendCommand,
-        scanBleDevices,
+        scanClassicDevices,
       }}
     >
       {children}
